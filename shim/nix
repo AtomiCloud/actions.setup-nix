@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# A `nix` in front of the real one (GitHub-hosted Linux, setup-nix `ghcache`). Only
+# `nix develop <installable> -c <cmd...>` is handled: it goes through durian-shell, which
+# reuses a saved dev shell when every input is the same and otherwise runs plain `nix develop`.
+# Every other command, and every call from inside durian-shell, is the real nix, untouched.
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+self_dir="$(dirname "$self")"
+real=""
+IFS=: read -ra path_parts <<<"$PATH"
+for d in "${path_parts[@]}"; do
+  [ "$(readlink -f "$d" 2>/dev/null)" = "$self_dir" ] && continue
+  [ -x "$d/nix" ] && {
+    real="$d/nix"
+    break
+  }
+done
+[ -n "$real" ] || {
+  echo "[nix shim] no real nix on PATH" >&2
+  exit 127
+}
+if [ "${DURIAN_SHELL_NO_SHIM:-0}" = "1" ] || [ "${1:-}" != "develop" ] || [ "$#" -lt 4 ] || [ "${3:-}" != "-c" ]; then
+  exec "$real" "$@"
+fi
+export DURIAN_SHELL_NO_SHIM=1
+[ "${DURIAN_GHCACHE_DEBUG:-0}" = 1 ] && set -x
+root="$(dirname "$self_dir")"
+# default branch, new key: store the shell and its closure BEFORE running the command, so
+# the command itself runs from the saved shell and the cache it leaves behind is complete
+if [ "${DURIAN_GHCACHE_SAVE:-0}" = "1" ]; then
+  mark="${RUNNER_TEMP:-/tmp}/ghcache-warmed-$(printf '%s' "$2" | sha256sum | cut -c1-16)"
+  if [ ! -e "$mark" ]; then
+    : >"$mark"
+    "$root/scripts/ghcache.sh" warm "$2" || true
+  fi
+fi
+exec "$root/bin/durian-shell" "${@:2}"

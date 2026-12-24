@@ -46,6 +46,21 @@ inputs:
   flakehub-login:
     default: 'true'
     description: "Log in to FlakeHub with the job's OIDC token on the warm-bootstrap path (only happens when the job has `id-token: write`). Set 'false' when the job needs OIDC for something else but uses no FlakeHub cache or private flakes: a login without FlakeHub access fails after ~10-30s of retries. The Determinate installer action (cold volume, GitHub-hosted) has no such switch and still logs in whenever the job has OIDC: drop `id-token: write` from jobs that do not need it."
+  ghcache:
+    default: 'false'
+    description: "GitHub-hosted Linux only (namespacelabs 'false'). Keep the dev shell between jobs in GitHub's own cache (actions/cache): the flake inputs as store paths, the list of the shell's store paths (fetched from the binary caches in the background at job start), and durian-shell's saved shell script. Only an exact key (flake.nix, flake.lock, the nix/ folder, DURIAN_SHELL_PATHS, Nix version, system) is used. Written only by runs on the default branch when the key is new; every other ref only reads (a pull request cannot write a cache the default branch reads). A missing or broken cache falls back to normal loading with one log line. Off by default: measured gain is small (see README), turn it on per repository."
+  ghcache-parts:
+    default: 'sources prefetch'
+    description: 'With ghcache. Which parts to keep: sources (the flake inputs as store paths), prefetch (the list of the store paths of the shell, fetched from the binary caches in the background at job start), closure (all those store paths as one cached file: bigger, usually slower than prefetch), shell (saved print-dev-env script; also puts a `nix` in front of the real one that sends `nix develop <installable> -c <cmd>` through durian-shell). For tests and measuring.'
+  ghcache-writer-ref:
+    default: ''
+    description: 'With ghcache. The one ref allowed to write the cache. Empty: the default branch (refs/heads/main). Other refs only read.'
+  ghcache-key-suffix:
+    default: ''
+    description: 'With ghcache. Appended to the cache key (tests: a fresh key per run). Empty in normal use.'
+  ghcache-shells:
+    default: '.#ci'
+    description: "With ghcache. Space-separated installables (for example '.#ci .#cd') to store on the first run of a new key on the default branch, before the job's own steps. Empty: only with the shell part, a shell is stored the first time a step runs it."
   auth-bot-app-id:
     default: ''
     description: App Id for auth bot
@@ -169,8 +184,34 @@ runs:
         git config user.name auth-bot
         git config user.email auth-bot@atomi.cloud
 
-    - name: Checkout Repository
+    # A workflow that already ran actions/checkout (most do: the action is then listed
+    # after it) would check out the same commit a second time (~1.4 s). Reuse that
+    # checkout when it is this commit and already as deep as `fetch-depth` asks.
+    # Shallower than asked: deepen it instead of checking out again.
+    - name: Detect an existing checkout (Linux)
+      id: have
       if: inputs.checkout == 'true' && inputs.auth-bot-app-id == '' && inputs.auth-bot-secret-key == '' && runner.os != 'macOS'
+      shell: bash
+      env:
+        FETCH_DEPTH: ${{ inputs.fetch-depth }}
+      run: |
+        set -euo pipefail
+        reuse=false
+        if [ -d "$GITHUB_WORKSPACE/.git" ] &&
+          [ "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD 2>/dev/null || true)" = "$GITHUB_SHA" ]; then
+          reuse=true
+          shallow="$(git -C "$GITHUB_WORKSPACE" rev-parse --is-shallow-repository)"
+          if [ "$FETCH_DEPTH" = "0" ] && [ "$shallow" = "true" ]; then
+            echo "existing checkout is shallow: deepening it"
+            git -C "$GITHUB_WORKSPACE" fetch --unshallow --tags --prune origin \
+              '+refs/heads/*:refs/remotes/origin/*' || reuse=false
+          fi
+        fi
+        echo "reuse=$reuse" >>"$GITHUB_OUTPUT"
+        if [ "$reuse" = "true" ]; then echo "reusing the checkout the workflow already made (no second checkout)"; fi
+
+    - name: Checkout Repository
+      if: inputs.checkout == 'true' && inputs.auth-bot-app-id == '' && inputs.auth-bot-secret-key == '' && runner.os != 'macOS' && steps.have.outputs.reuse != 'true'
       uses: actions/checkout@v6
       with:
         fetch-depth: ${{ inputs.fetch-depth }}
@@ -527,6 +568,79 @@ runs:
       if: inputs.attic-token != '' && inputs.attic == 'true'
       run: |
         attic login "${{ inputs.attic-user }}" "${{ inputs.attic-push-url }}" "${{ inputs.attic-token }}"
+
+    # GITHUB-HOSTED LINUX: keep the dev shell between jobs in GitHub's cache (see scripts/ghcache.sh).
+    # `restore` runs on every ref; only the default branch uses the saving variant (actions/cache,
+    # whose post step saves ONLY when the key was not found), so a pull request, from this
+    # repository or a fork, can never write the cache the default branch reads.
+    - name: Dev shell cache key (GitHub Linux)
+      id: ghc
+      if: inputs.ghcache == 'true' && inputs.namespacelabs != 'true' && runner.os == 'Linux'
+      shell: bash
+      env:
+        DURIAN_GHCACHE_PARTS: ${{ inputs.ghcache-parts }}
+        DURIAN_GHCACHE_SHELLS: ${{ inputs.ghcache-shells }}
+        DURIAN_GHCACHE_SUFFIX: ${{ inputs.ghcache-key-suffix }}
+      run: |
+        set -uo pipefail
+        out="$("$GITHUB_ACTION_PATH/scripts/ghcache.sh" key)" || out=""
+        [ -n "$out" ] || { echo "::warning::dev shell cache: no key, caching is off for this job"; exit 0; }
+        echo "$out" >>"$GITHUB_OUTPUT"
+        echo "use=true" >>"$GITHUB_OUTPUT"
+
+    - name: Restore and save the dev shell cache (default branch)
+      id: ghc-main
+      if: steps.ghc.outputs.use == 'true' && github.ref == (inputs.ghcache-writer-ref != '' && inputs.ghcache-writer-ref || format('refs/heads/{0}', github.event.repository.default_branch))
+      uses: actions/cache@v4
+      with:
+        path: ~/.durian-nix
+        key: ${{ steps.ghc.outputs.key }}
+
+    - name: Restore the dev shell cache (other refs, read only)
+      id: ghc-ro
+      if: steps.ghc.outputs.use == 'true' && github.ref != (inputs.ghcache-writer-ref != '' && inputs.ghcache-writer-ref || format('refs/heads/{0}', github.event.repository.default_branch))
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.durian-nix
+        key: ${{ steps.ghc.outputs.key }}
+
+    - name: Use the dev shell cache (GitHub Linux)
+      id: ghc-use
+      if: steps.ghc.outputs.use == 'true'
+      shell: bash
+      env:
+        DURIAN_GHCACHE_PARTS: ${{ inputs.ghcache-parts }}
+        DURIAN_GHCACHE_SHELLS: ${{ inputs.ghcache-shells }}
+        DURIAN_GHCACHE_SUFFIX: ${{ inputs.ghcache-key-suffix }}
+        HIT: ${{ steps.ghc-main.outputs.cache-hit == 'true' || steps.ghc-ro.outputs.cache-hit == 'true' }}
+        IS_DEFAULT: ${{ github.ref == (inputs.ghcache-writer-ref != '' && inputs.ghcache-writer-ref || format('refs/heads/{0}', github.event.repository.default_branch)) }}
+      run: |
+        set -uo pipefail
+        parts=" $DURIAN_GHCACHE_PARTS "
+        echo "[ghcache] key ${{ steps.ghc.outputs.key }}: $([ "$HIT" = true ] && echo HIT || echo MISS)"
+        [ "$HIT" = "true" ] && "$GITHUB_ACTION_PATH/scripts/ghcache.sh" import
+        # what the store holds now: a later export is everything added after this point
+        nix path-info --all | LC_ALL=C sort >"${RUNNER_TEMP:-/tmp}/ghcache-store-before.txt" || true
+        # a miss on the default branch: this run fills the cache (post step of actions/cache saves it)
+        save=0
+        [ "$HIT" != "true" ] && [ "$IS_DEFAULT" = "true" ] && save=1
+        # the saved shell and the `nix` in front of the real one
+        case "$parts" in
+        *" shell "*)
+          {
+            echo "DURIAN_SHELL_CACHE=1"
+            echo "DURIAN_SHELL_DIR=$HOME/.durian-nix/shell"
+            echo "DURIAN_GHCACHE_SAVE=$save"
+            echo "DURIAN_GHCACHE_PARTS=$DURIAN_GHCACHE_PARTS"
+          } >>"$GITHUB_ENV"
+          echo "$GITHUB_ACTION_PATH/shim" >>"$GITHUB_PATH"
+          ;;
+        esac
+        # shells to store before the job's own steps (default branch, new key)
+        if [ "$save" = 1 ] && [ -n "$DURIAN_GHCACHE_SHELLS" ]; then
+          export DURIAN_GHCACHE_PARTS DURIAN_SHELL_NO_SHIM=1
+          for s in $DURIAN_GHCACHE_SHELLS; do "$GITHUB_ACTION_PATH/scripts/ghcache.sh" warm "$s" || true; done
+        fi
 
     # A shared cache tag is one volume for every job and repo that carries it: warn before it
     # outgrows its size (then Namespace starts the next job on an EMPTY volume; the size is read

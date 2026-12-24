@@ -169,6 +169,47 @@ This action is a `composite` action.
 
 <!-- prettier-ignore-end -->
 
+## GitHub-hosted Linux: reuse the checkout, optional dev shell cache
+
+### One checkout, not two
+
+If the workflow already ran `actions/checkout` (HEAD is `GITHUB_SHA`), the action reuses it instead of
+checking out a second time. `fetch-depth: 0` on a shallow checkout deepens it in place
+(`git fetch --unshallow --tags --prune`). Any other state falls back to the normal checkout.
+
+### `ghcache: 'true'`: keep fetched flake inputs in GitHub's cache (opt-in)
+
+Measured on GitHub-hosted `ubuntu-24.04`, median of 3 warm runs (`nix develop .#ci`, first call of the job):
+
+| repository | no cache | `sources` | `sources prefetch` |
+| --- | --- | --- | --- |
+| sulfone.lite, first `nix develop` | 52 s | 29 s | 18 s |
+| sulfone.lite, whole job | 79 s | 75 s | 74 s |
+| alcohol.zinc (dotnet), first `nix develop` | 71 s | 58 s | 80 s |
+| alcohol.zinc (dotnet), whole job | 94 s | 89 s | 103 s |
+
+The first `nix develop` gets shorter, the whole job barely does: restoring the cache costs about as
+much as it saves (GitHub's cache restores at ~100 MB/s, the same as the binary caches). Caching the
+whole closure as one file (`closure`) is slower still (alcohol.zinc: 157 s). So it is **off by default**;
+turn it on for a repository only after measuring it there.
+
+What it does when on:
+
+- Key: exact only, no `restore-keys`. It hashes `flake.nix`, `flake.lock`, the whole `nix/` folder,
+  `DURIAN_SHELL_PATHS`, the Nix version, the system and the parts.
+- Written only by the default branch (or `ghcache-writer-ref`), and only when the key is new
+  (`actions/cache` saves in its post step only on a miss). Every other ref, including pull requests from
+  forks, only restores, so a pull request can never write what the default branch reads.
+- Nothing secret goes in: only store paths of flake inputs and a path list. The files are scanned for
+  token and key shapes before saving; a hit drops the cache.
+- A missing, partial or broken cache prints one `[ghcache]` line and the job goes on with normal loading.
+- `ghcache-parts`: `sources` (flake inputs as store paths), `prefetch` (the shell's store paths are
+  fetched from the binary caches in the background at job start), `closure` (all of them as one file),
+  `shell` (durian-shell's saved script plus a `nix` in front of the real one).
+- `ghcache-shells` (default `.#ci`): the shell to store on the first run of a new key on the default branch.
+- Size: a few hundred MB per key (`sources`); the `closure` part is 1.5 GB per key against the 10 GB per
+  repository limit of GitHub's cache.
+
 ## Faster warm jobs on Namespace Linux
 
 These opt-out / opt-in knobs cut the fixed per-job cost and keep a shared cache volume healthy. Defaults keep every existing caller
