@@ -85,6 +85,19 @@ jobs:
           time nix develop .#ci -c true
           time nix develop .#ci -c true
 
+      # Nix's crash reporter kept the output of "nix develop" open while a helper lived on, so a
+      # reader of that output waited for the helper: 15 minutes for the build helpers of .NET.
+      - name: A pipe below nix closes with its command
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix develop -c true
+          start=$SECONDS
+          out="$(nix develop -c bash -c '(sleep 60 </dev/null >/dev/null 2>&1 &); echo finished' | tail -n 1)"
+          echo "$out after $((SECONDS - start)) s"
+          [ "$out" = finished ]
+          [ $((SECONDS - start)) -lt 40 ]
+
       - name: durian-shell matches nix develop
         shell: bash
         run: |

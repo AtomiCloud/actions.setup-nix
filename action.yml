@@ -216,6 +216,10 @@ runs:
         DARWIN_CACHE_PATH: ${{ inputs.darwin-cache-path }}
       run: |
         set -euo pipefail
+        # Nix starts a crash reporter that keeps stdout open as long as any process started below it
+        # lives. Whoever reads "nix develop -c ..." through a pipe then waits for the build helpers
+        # of .NET, 15 minutes. Empty = no reporter. What the caller has set stays where it was set.
+        [ -n "${NIX_SENTRY_ENDPOINT+set}" ] || echo "NIX_SENTRY_ENDPOINT=" >> "$GITHUB_ENV"
         base_subs="https://nix-community.cachix.org?priority=41 https://numtide.cachix.org?priority=42 https://cache.nixos.org/"
         base_keys="cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= numtide.cachix.org-1:2ps1kLBUWjxIneOy1Ik6cQjb41X0iXVXeHigGmycPPE="
 
