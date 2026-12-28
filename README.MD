@@ -171,7 +171,7 @@ This action is a `composite` action.
 
 ## Nix's crash reporter is off
 
-Determinate Nix starts a crash reporter with every command. It keeps the output of that command open as long as any process started below it lives on, for example the build helpers of .NET (15 minutes). Whoever reads `nix develop -c ...` through a pipe waits that long, although the command has ended. So this action sets `NIX_SENTRY_ENDPOINT` to empty, [the documented way to switch the crash reports off](https://docs.determinate.systems/guides/telemetry/). To keep them, set `NIX_SENTRY_ENDPOINT` in your workflow to an endpoint of your own.
+Determinate Nix starts a crash reporter with every command. It keeps the output of that command open as long as any process started below it lives on, for example the build helpers of .NET (15 minutes). Whoever reads `nix develop -c ...` through a pipe waits that long, although the command has ended. So this action sets `NIX_SENTRY_ENDPOINT` to empty, [the documented way to switch the crash reports off](https://docs.determinate.systems/guides/telemetry/). To choose an endpoint of your own, set `NIX_SENTRY_ENDPOINT` in the `env` of your job or workflow.
 
 ## Faster warm jobs on Namespace Linux
 
