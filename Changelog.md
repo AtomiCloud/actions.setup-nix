@@ -1,3 +1,12 @@
+## [4.0.1](https://github.com/AtomiCloud/actions.setup-nix/compare/v4.0.0...v4.0.1) (2026-12-28)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **action:** leave an endpoint of the caller where it was set ([e17265d](https://github.com/AtomiCloud/actions.setup-nix/commit/e17265d2e6fa93aaa43ef677316b3a813f982a2f))
+* **action:** switch the crash reporter of Nix off ([#43](https://github.com/AtomiCloud/actions.setup-nix/issues/43)) ([f81bcc6](https://github.com/AtomiCloud/actions.setup-nix/commit/f81bcc61ef81db010f263fac5ac2091cb2e325ae))
+* **action:** switch the crash reporter of Nix off ([a1d7cfd](https://github.com/AtomiCloud/actions.setup-nix/commit/a1d7cfd5a92f845653f58aa1e5c7964d66e5fc5f))
+
 ## [4.0.0](https://github.com/AtomiCloud/actions.setup-nix/compare/v3.11.0...v4.0.0) (2026-11-15)
 
 
