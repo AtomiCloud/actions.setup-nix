@@ -412,3 +412,122 @@ jobs:
           script: ''
           idle-commit-notice-minutes: ''
       # the job passes only if all three post steps pass
+
+  # installer: 'false' unpacks Nix and starts nothing.
+  without-installer:
+    name: Without the installer (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-26.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./
+        with:
+          checkout: 'false'
+          namespacelabs: 'false'
+          installer: 'false'
+      - name: Nix is there, without a service and without the installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix --version
+          if nix --version | grep -q Determinate; then exit 1; fi
+          if pgrep -f 'nix-daemon|determinate-nixd'; then exit 1; fi
+          [ ! -e /nix/receipt.json ]
+          nix config show substituters | tr ' ' '\n' | grep -qF attic.primordial.atomi.cloud/primordial
+      - name: A signed package is fetched, one without a trusted signature is not
+        shell: bash
+        run: |
+          set -euo pipefail
+          # GNU hello of the Nixpkgs that this repository locks: a package of the public cache that no machine has. A locked
+          # revision needs no question to the API of GitHub, which refuses a busy machine without a login.
+          rev="$(jq -er '.nodes[.nodes.root.inputs["nixpkgs-2505"]].locked.rev' flake.lock)"
+          path="$(nix eval --raw "github:NixOS/nixpkgs/$rev#hello")"
+          [ ! -e "$path" ]
+          if nix-store --realise "$path" --option trusted-public-keys ''; then
+            echo "::error::a package without a trusted signature was taken" && exit 1
+          fi
+          [ ! -e "$path" ]
+          nix-store --realise "$path"
+          "$path/bin/hello"
+
+      - name: Nothing is built
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/plant.nix" <<'NIX'
+          derivation { name = "plant"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo built > $out" ]; }
+          NIX
+          if nix-build --no-out-link "$RUNNER_TEMP/plant.nix" 2>&1 | tee "$RUNNER_TEMP/build.txt"; then
+            echo "::error::a build ran without a sandbox" && exit 1
+          fi
+          grep -qE "max-jobs|unable to start any build|required system or feature" "$RUNNER_TEMP/build.txt"
+
+  # What was there before stays, and a failure at the very end leaves nothing behind.
+  clean-up:
+    name: A failure leaves the machine as it was
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NIX_CONF: 'substituters = https://cache.nixos.org'
+    steps:
+      - uses: actions/checkout@v6
+      - name: A nix.conf of somebody else stays
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /etc/nix
+          echo '# of somebody else' | sudo tee /etc/nix/nix.conf
+          GITHUB_OUTPUT="$RUNNER_TEMP/one" ./plain-nix/unpack.sh
+          grep -qx 'ready=false' "$RUNNER_TEMP/one"
+          [ "$(cat /etc/nix/nix.conf)" = '# of somebody else' ]
+          [ ! -e /nix ]
+          sudo rm /etc/nix/nix.conf
+      - name: A failure after the store and nix.conf are written
+        shell: bash
+        run: |
+          set -euo pipefail
+          # the last thing that the script does is to write into this file
+          GITHUB_PATH=/no/such/folder/path GITHUB_OUTPUT="$RUNNER_TEMP/two" ./plain-nix/unpack.sh | tee "$RUNNER_TEMP/said"
+          grep -q '^nix (Nix) ' "$RUNNER_TEMP/said"
+          grep -qx 'ready=false' "$RUNNER_TEMP/two"
+          [ ! -e /nix ]
+          [ ! -e /etc/nix/nix.conf ]
+      - uses: ./
+        with:
+          checkout: 'false'
+          namespacelabs: 'false'
+          installer: 'false'
+      - name: The next try works
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix --version | grep -q '^nix (Nix) '
+
+  # A wrong archive must not be used: the installer runs then.
+  wrong-archive:
+    name: A wrong archive brings the installer back
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Checksums of another archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -E "s/^[0-9a-f]{8}/00000000/" plain-nix/SHA256SUMS > "$RUNNER_TEMP/sums"
+          echo "PLAIN_NIX_SUMS=$RUNNER_TEMP/sums" >> "$GITHUB_ENV"
+      - uses: ./
+        with:
+          checkout: 'false'
+          namespacelabs: 'false'
+          installer: 'false'
+      - name: Determinate Nix is there
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix --version | grep -q "Determinate Nix"
+          nix develop .#ci -c true

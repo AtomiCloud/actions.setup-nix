@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # the Nix archive of installer: 'false'; the checksums follow with plain-nix/raise.sh
+  - package-ecosystem: docker
+    directory: /plain-nix
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1

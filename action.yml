@@ -25,6 +25,9 @@ inputs:
   warm-bootstrap:
     default: 'true'
     description: "Namespace Linux only. Re-create Nix from the persisted /nix cache volume without running the Determinate installer (~0.4s instead of ~6s). Any verification failure falls back to the installer. Set 'false' to always run the installer."
+  installer:
+    default: 'true'
+    description: "Linux outside Namespace only. 'false' = unpack the official Nix archive (fixed checksum, no service, ~1s) instead of running the Determinate installer (~9s). For jobs that only fetch finished packages by store path: a build is refused, because there is no sandbox. When unpacking fails, the installer runs."
   warm-max-age-days:
     default: '7'
     description: 'Namespace Linux only. A persisted Nix install older than this many days is refreshed by the installer instead of being re-used, so the Determinate Nix version still follows the installer'
@@ -409,11 +412,19 @@ runs:
         sudo rm -f /nix/receipt.json
         sudo rm -rf /nix/var/nix/profiles/default /nix/var/nix/profiles/default-*-link
 
+    - name: Unpack Nix without the installer (Linux)
+      id: plain
+      shell: bash
+      if: inputs.installer == 'false' && inputs.namespacelabs != 'true' && runner.os == 'Linux'
+      env:
+        NIX_CONF: ${{ steps.nixconf.outputs.config }}
+      run: '"$GITHUB_ACTION_PATH/plain-nix/unpack.sh"'
+
     # When the store image is attached, the installer must NOT run — it creates its
     # own APFS volume and mounts it over /nix, shadowing the image (observed). The
     # bootstrap below replaces it, which also removes its ~60s from the warm path.
     - name: Install Nix (Determinate Systems)
-      if: steps.niximg.outputs.attached != 'true' && steps.linuxwarm.outputs.bootstrapped != 'true'
+      if: steps.niximg.outputs.attached != 'true' && steps.linuxwarm.outputs.bootstrapped != 'true' && steps.plain.outputs.ready != 'true'
       uses: DeterminateSystems/nix-installer-action@main
       with:
         extra-conf: ${{ steps.nixconf.outputs.config }}
